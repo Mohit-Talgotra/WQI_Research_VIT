@@ -1,135 +1,82 @@
+"""Table 5: linear mixed-effects time slopes, fitted on the OBSERVED monthly data.
+
+Changed 2026-12-03: the models were fitted on the linearly interpolated panel, where filled months
+count as observations and shrink the p-values. They now use only observed station-months.
+For each target: random intercept and random slope by station; if that fit fails or does not
+converge, a random-intercept-only model; the `Model` column says which was kept. Time is centred
+at January 2023 (the slope is unchanged; it reduces intercept-slope collinearity).
+"""
 import sys
+import warnings
 from pathlib import Path
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 import statsmodels.formula.api as smf
 
 ROOT = Path(__file__).resolve().parents[4]
-if str(ROOT) not in sys.path:
-    sys.path.append(str(ROOT))
-
-LINEAR_INTERP_PATH = ROOT / 'src' / 'data' / 'monthly_wqi_parameter_interpolated_linear.csv'
+OBSERVED_PATH = ROOT / 'src' / 'data' / 'monthly_wqi_parameter_dataset.csv'
 OUTPUT_DIR = ROOT / 'src' / 'data' / 'analysis'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
 TARGETS = ['WQI_mean', 'Fluoride_mean', 'TDS_mean', 'Hardness_mean', 'Nitrate_mean']
+FIT_COLS = ['Intercept_coef', 'Intercept_p_val', 'Decimal_Year_slope', 'Decimal_Year_p_val',
+            'Random_Intercept_var', 'Random_Slope_var', 'Random_Covariance']
 
-def fit_lme_for_target(df: pd.DataFrame, target: str) -> dict[str, float | str]:
-    print(f"\nFitting Linear Mixed-Effects Model for: {target}")
-    print("-" * 50)
-    
-    # Model: Target ~ Decimal_Year with random intercept & slope for each Location
-    # We use MixedLM from statsmodels
-    try:
-        model = smf.mixedlm(
-            formula=f"{target} ~ Decimal_Year",
-            data=df,
-            groups=df["Location"],
-            re_formula="~Decimal_Year"
-        )
-        result = model.fit()
-        print(result.summary())
-        
-        # Save results in a dictionary
-        fixed_effects = result.fe_params
-        p_values = result.pvalues
-        cov_re = result.cov_re
-        
-        return {
-            'Parameter': target,
-            'Intercept_coef': float(fixed_effects['Intercept']),
-            'Intercept_p_val': float(p_values['Intercept']),
-            'Decimal_Year_slope': float(fixed_effects['Decimal_Year']),
-            'Decimal_Year_p_val': float(p_values['Decimal_Year']),
-            'Random_Intercept_var': float(cov_re.iloc[0, 0]),
-            'Random_Slope_var': float(cov_re.iloc[1, 1]),
-            'Random_Covariance': float(cov_re.iloc[0, 1]),
-            'Converged': bool(result.converged)
-        }
-    except Exception as e:
-        print(f"Error fitting model for {target}: {e}")
-        # Try a simpler random intercept model if the random slope model fails to converge
+
+# Fit a mixed model target ~ time with a random intercept per station, plus a random slope if requested.
+# The optimisers are tried in turn until one converges: the default (lbfgs) alone sometimes reports
+# non-convergence on a fit that is fine, which would switch that target to the simpler model.
+def fit(df: pd.DataFrame, target: str, random_slope: bool):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return smf.mixedlm(f'{target} ~ Decimal_Year', data=df, groups=df['Station'],
+                           re_formula='~Decimal_Year' if random_slope else None).fit(method=['lbfgs', 'bfgs', 'powell'])
+
+
+# Try random slope first, then random intercept only; keep the first model that converges.
+def fit_lme_for_target(df: pd.DataFrame, target: str) -> dict:
+    d = df.dropna(subset=[target])
+    out = {'Parameter': target, 'n_obs': len(d), 'n_stations': d['Station'].nunique()}
+    kept = None
+    for model, slope in [('random slope', True), ('random intercept', False)]:
         try:
-            print("Attempting simpler random-intercept only model...")
-            model = smf.mixedlm(
-                formula=f"{target} ~ Decimal_Year",
-                data=df,
-                groups=df["Location"]
-            )
-            result = model.fit()
-            print(result.summary())
-            
-            fixed_effects = result.fe_params
-            p_values = result.pvalues
-            cov_re = result.cov_re
-            
-            return {
-                'Parameter': target,
-                'Intercept_coef': float(fixed_effects['Intercept']),
-                'Intercept_p_val': float(p_values['Intercept']),
-                'Decimal_Year_slope': float(fixed_effects['Decimal_Year']),
-                'Decimal_Year_p_val': float(p_values['Decimal_Year']),
-                'Random_Intercept_var': float(cov_re.iloc[0, 0]),
-                'Random_Slope_var': 0.0,
-                'Random_Covariance': 0.0,
-                'Converged': bool(result.converged)
-            }
-        except Exception as ex:
-            print(f"Failed simpler model: {ex}")
-            return {
-                'Parameter': target,
-                'Intercept_coef': np.nan,
-                'Intercept_p_val': np.nan,
-                'Decimal_Year_slope': np.nan,
-                'Decimal_Year_p_val': np.nan,
-                'Random_Intercept_var': np.nan,
-                'Random_Slope_var': np.nan,
-                'Random_Covariance': np.nan,
-                'Converged': False
-            }
+            r = fit(d, target, slope)
+        except Exception as e:
+            print(f'{target}: {model} failed: {e}')
+            continue
+        # A non-converged fit is kept only if nothing better is found; the Converged column reports it.
+        if kept is None or r.converged:
+            kept = (model, r)
+        if r.converged:
+            break
+    if kept is None:
+        return {**out, 'Model': 'none', **{c: np.nan for c in FIT_COLS}, 'Converged': False}
+    model, r = kept
+    cov = r.cov_re
+    return {**out, 'Model': model,
+            'Intercept_coef': float(r.fe_params['Intercept']), 'Intercept_p_val': float(r.pvalues['Intercept']),
+            'Decimal_Year_slope': float(r.fe_params['Decimal_Year']), 'Decimal_Year_p_val': float(r.pvalues['Decimal_Year']),
+            'Random_Intercept_var': float(cov.iloc[0, 0]),
+            'Random_Slope_var': float(cov.iloc[1, 1]) if cov.shape[0] > 1 else 0.0,
+            'Random_Covariance': float(cov.iloc[0, 1]) if cov.shape[0] > 1 else 0.0,
+            'Converged': bool(r.converged)}
 
+
+# Fit the LME for each target on observed station-months and save the results (Table 5).
 def main() -> None:
-    print("=" * 72)
-    print("RUNNING LINEAR MIXED-EFFECTS MODELS FOR TEMPORAL TREND STUDY")
-    print("=" * 72)
+    if not OBSERVED_PATH.exists():
+        sys.exit(f'Observed monthly dataset not found at {OBSERVED_PATH}')
+    df = pd.read_csv(OBSERVED_PATH, parse_dates=['Date'])
+    df['Station'] = df['Block'].astype(str) + '|' + df['Location'].astype(str).str.strip()
+    # Time centred at Jan 2023: slope unchanged, less intercept-slope collinearity.
+    df['Decimal_Year'] = df['Date'].dt.year + (df['Date'].dt.month - 1) / 12.0 - 2023.0
+    results = pd.DataFrame([fit_lme_for_target(df, t) for t in TARGETS])
+    results.to_csv(OUTPUT_DIR / 'mixed_effects_temporal_summary.csv', index=False)
+    sanitized = results.copy()
+    sanitized.loc[~sanitized['Converged'], FIT_COLS] = np.nan
+    sanitized.to_csv(OUTPUT_DIR / 'mixed_effects_converged_only.csv', index=False)
+    print(results[['Parameter', 'Model', 'Decimal_Year_slope', 'Decimal_Year_p_val', 'Converged', 'n_obs']].to_string(index=False))
 
-    if not LINEAR_INTERP_PATH.exists():
-        print(f"Error: Interpolated dataset not found at {LINEAR_INTERP_PATH}")
-        sys.exit(1)
-        
-    df = pd.read_csv(LINEAR_INTERP_PATH, parse_dates=['Date'])
-    
-    # We clean the location names to prevent formatting issues
-    df['Location'] = df['Block'].astype(str) + '|' + df['Location'].astype(str).str.strip()
-    # Centre time at January 2023. The slope is unchanged; the intercept becomes the level
-    # in January 2023 instead of the level in year 0, which removes the near-collinearity of
-    # the random intercept and random slope that stopped most fits from converging.
-    df['Decimal_Year'] = df['Decimal_Year'] - 2023.0
-    
-    results = []
-    for target in TARGETS:
-        res = fit_lme_for_target(df, target)
-        results.append(res)
-        
-    df_results = pd.DataFrame(results)
-    
-    # Save raw full summary
-    out_path = OUTPUT_DIR / 'mixed_effects_temporal_summary.csv'
-    df_results.to_csv(out_path, index=False)
-    
-    # Also save sanitized table that suppresses p-values for non-converged fits
-    sanitized = df_results.copy()
-    non_conv = ~sanitized['Converged']
-    sanitized.loc[non_conv, ['Intercept_coef', 'Intercept_p_val', 'Decimal_Year_slope', 'Decimal_Year_p_val',
-                             'Random_Intercept_var', 'Random_Slope_var', 'Random_Covariance']] = np.nan
-    sanitized_path = OUTPUT_DIR / 'mixed_effects_converged_only.csv'
-    sanitized.to_csv(sanitized_path, index=False)
-
-    print("\n" + "=" * 50)
-    print(f"Linear Mixed-Effects Analysis Complete. Summary saved to: {out_path}")
-    print(f"Sanitized (converged-only) saved to: {sanitized_path}")
-    print("=" * 50)
-    print(df_results[['Parameter', 'Decimal_Year_slope', 'Decimal_Year_p_val', 'Converged']].to_string(index=False))
 
 if __name__ == '__main__':
     main()

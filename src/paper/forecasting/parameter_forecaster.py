@@ -24,6 +24,7 @@ from src.paper.forecasting.panel_forecaster import (
     load_monthly_data as load_direct_monthly_data,
 )
 from src.paper.forecasting.temporal_features import (
+    attach_causal_sens_slopes,
     attach_sens_slopes,
     compute_sens_slopes,
     get_sens_slope_feature_columns,
@@ -50,10 +51,12 @@ PARAMETER_STANDARDS = {
 K = 1.0 / sum(1.0 / spec['Sn'] for spec in PARAMETER_STANDARDS.values())
 WEIGHTS = {name: K / spec['Sn'] for name, spec in PARAMETER_STANDARDS.items()}
 PARAMETER_COLS = list(PARAMETER_STANDARDS)
+# Rolling-origin rules: a cutoff needs >= 250 earlier training rows and >= 5 test rows; the last 10 cutoffs are used, the last 4 for tuning.
 MIN_TRAIN_ROWS = 250
 MIN_TEST_ROWS = 5
 MAX_BACKTEST_PERIODS = 10
 TUNING_BACKTEST_PERIODS = 4
+# Deployment-only limits for predict_future (not used for any paper number).
 MIN_HISTORY_FOR_LOCATION_FORECAST = 3
 MAX_RECOMMENDED_FORECAST_GAP_MONTHS = 6
 DEFAULT_PARAMETER_MODEL_PARAMS = {
@@ -67,6 +70,7 @@ DEFAULT_PARAMETER_MODEL_PARAMS = {
     'thread_count': -1,
     'verbose': False,
 }
+# Four fixed CatBoost settings compared on the tuning folds; the best is the "Tuned" model.
 PARAMETER_TUNING_CANDIDATES = [
     {'name': 'baseline', 'params': dict(DEFAULT_PARAMETER_MODEL_PARAMS)},
     {'name': 'shallower_regularized', 'params': {**DEFAULT_PARAMETER_MODEL_PARAMS, 'depth': 4, 'learning_rate': 0.05, 'iterations': 350, 'l2_leaf_reg': 7.0}},
@@ -75,14 +79,17 @@ PARAMETER_TUNING_CANDIDATES = [
 ]
 
 
+# Root mean squared error.
 def rmse(y_true: pd.Series | np.ndarray, y_pred: pd.Series | np.ndarray) -> float:
     return float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
 
 import os
 
+# Same 300 cap as the record-level WQI.
 SUBINDEX_CAP = 300.0  # fixed; previously read from the WQI_SUBINDEX_CAP environment variable
 
+# WQI from eight parameter values (Eqs. 1-3): this recomputes the index from forecast parameters.
 def calc_wqi_from_row(row: pd.Series) -> float:
     total = 0.0
     for param, spec in PARAMETER_STANDARDS.items():
@@ -92,22 +99,22 @@ def calc_wqi_from_row(row: pd.Series) -> float:
     return total
 
 
+# Category label for a WQI value (deployment output only).
 def classify_wqi(value: float) -> str:
-    if value <= 25:
-        return 'Excellent'
-    if value <= 50:
+    # Same classes as the paper: Good < 100, Poor 100-200, Very Poor >= 200.
+    if value < 100:
         return 'Good'
-    if value <= 75:
+    if value < 200:
         return 'Poor'
-    if value <= 100:
-        return 'Very Poor'
-    return 'Unsuitable'
+    return 'Very Poor'
 
 
+# Standard normal CDF (used for deployment exceedance probabilities).
 def normal_cdf(value: float) -> float:
     return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
 
 
+# Load and validate the observed monthly panel, sorted by Block, Location and Date.
 def load_parameter_monthly_data() -> pd.DataFrame:
     df = pd.read_csv(PARAMETER_DATASET_PATH, parse_dates=['Date'])
     required = {'Block', 'Location', 'Date', 'WQI_mean', *PARAMETER_COLS}
@@ -117,6 +124,7 @@ def load_parameter_monthly_data() -> pd.DataFrame:
     return df.sort_values(['Block', 'Location', 'Date']).reset_index(drop=True)
 
 
+# One supervised row per observed month with an earlier observation: lag features, persistence inputs and the eight parameter targets.
 def build_parameter_feature_dataset(
     monthly_df: pd.DataFrame,
     filled_monthly_df: pd.DataFrame | None = None,
@@ -134,10 +142,12 @@ def build_parameter_feature_dataset(
             continue
         lag_source = lag_source_by_location.get((block, location), group)
         lag_source = lag_source.sort_values('Date').reset_index(drop=True)
+        # Start at the second observation: a location's first visit has no history and is never a target.
         for idx in range(1, len(group)):
             current = group.iloc[idx]
             current_date = pd.Timestamp(current['Date'])
             observed_history = group.iloc[:idx].sort_values('Date', ascending=False).reset_index(drop=True)
+            # Lags come from the (Kalman-filled) lag source strictly before the target month, i.e. the 3 preceding calendar months.
             lag_history = lag_source[lag_source['Date'] < current_date].sort_values('Date', ascending=False).reset_index(drop=True)
             row: dict[str, float | str | pd.Timestamp] = {
                 'Block': block,
@@ -155,6 +165,7 @@ def build_parameter_feature_dataset(
                 if lag <= len(lag_history):
                     previous = lag_history.iloc[lag - 1]
                     previous_date = pd.Timestamp(previous['Date'])
+                    # With a Kalman lag source, the lag WQI is recomputed from the filled parameters.
                     if filled_monthly_df is not None:
                         previous_params = {
                             param: float(previous.get(f'{param}_kalman_filled', previous[param]))
@@ -176,6 +187,7 @@ def build_parameter_feature_dataset(
                     for param in PARAMETER_COLS:
                         row[f'{param}_lag_{lag}'] = np.nan
             # Last real observation (not a model feature): naive persistence baseline.
+            # Naive persistence uses the last REAL observation (not a filled month); kept out of the feature list.
             last_obs = observed_history.iloc[0]
             last_date = pd.Timestamp(last_obs['Date'])
             row['WQI_last_obs'] = float(last_obs['WQI_mean'])
@@ -189,6 +201,7 @@ def build_parameter_feature_dataset(
     return pd.DataFrame(rows).sort_values(['Date', 'Block', 'Location']).reset_index(drop=True)
 
 
+# Supervised dataset for one forecast origin: Kalman variances and Sen's slopes use only data before the origin.
 def build_origin_dataset(monthly_df: pd.DataFrame, origin: pd.Timestamp | None) -> pd.DataFrame:
     """Supervised rows whose features use nothing dated on or after `origin`.
 
@@ -198,10 +211,10 @@ def build_origin_dataset(monthly_df: pd.DataFrame, origin: pd.Timestamp | None) 
     """
     filled = kalman_fill_monthly_dataset(monthly_df, fit_before=origin)
     dataset = build_parameter_feature_dataset(monthly_df, filled)
-    history = monthly_df if origin is None else monthly_df[monthly_df['Date'] < origin]
-    return attach_sens_slopes(dataset, compute_sens_slopes(history))
+    return attach_causal_sens_slopes(dataset, monthly_df, origin)
 
 
+# One dataset per rolling-origin cutoff plus the holdout start.
 def build_origin_datasets(monthly_df: pd.DataFrame, origins: list[pd.Timestamp]) -> dict[pd.Timestamp, pd.DataFrame]:
     return {
         origin: build_origin_dataset(monthly_df, origin)
@@ -209,6 +222,7 @@ def build_origin_datasets(monthly_df: pd.DataFrame, origins: list[pd.Timestamp])
     }
 
 
+# 38 base features: calendar terms, history count, block/location, and 3 lags x (WQI, gap, 8 parameters).
 def get_parameter_feature_columns() -> list[str]:
     feature_cols = ['Block', 'Location', 'Year', 'Year_index', 'Month', 'Month_sin', 'Month_cos', 'History_points']
     for lag in LAG_STEPS:
@@ -219,6 +233,7 @@ def get_parameter_feature_columns() -> list[str]:
     return feature_cols
 
 
+# CatBoost regressor with the default settings, overridden by model_params.
 def build_parameter_model(model_params: dict[str, object] | None = None) -> CatBoostRegressor:
     params = {**DEFAULT_PARAMETER_MODEL_PARAMS}
     if model_params:
@@ -226,6 +241,7 @@ def build_parameter_model(model_params: dict[str, object] | None = None) -> CatB
     return CatBoostRegressor(**params)
 
 
+# Parameter-first design: train one CatBoost per parameter and predict the eight parameters for test_df.
 def fit_predict_parameter_models(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -237,6 +253,7 @@ def fit_predict_parameter_models(
     models: dict[str, CatBoostRegressor] = {}
     x_train = train_df[feature_cols].copy()
     x_test = test_df[feature_cols].copy()
+    # Block and Location are passed to CatBoost as native categorical features.
     for col in CATEGORICAL_COLS:
         x_train[col] = x_train[col].astype(str)
         x_test[col] = x_test[col].astype(str)
@@ -249,6 +266,7 @@ def fit_predict_parameter_models(
     return predictions, models
 
 
+# Rolling-origin cutoffs: months with >= 5 test rows and >= 250 earlier rows; keep the last 10.
 def select_backtest_dates(dataset: pd.DataFrame) -> list[pd.Timestamp]:
     counts = dataset.groupby('Date').size().sort_index()
     eligible_dates: list[pd.Timestamp] = []
@@ -261,6 +279,7 @@ def select_backtest_dates(dataset: pd.DataFrame) -> list[pd.Timestamp]:
     return eligible_dates[-MAX_BACKTEST_PERIODS:]
 
 
+# Rolling-origin validation of the parameter-first model; each fold uses its own origin dataset.
 def evaluate_parameter_model(
     datasets: dict[pd.Timestamp, pd.DataFrame],
     feature_cols: list[str],
@@ -273,6 +292,7 @@ def evaluate_parameter_model(
     # Each cutoff date represents one rolling-origin evaluation fold.
     for cutoff_date in tqdm(backtest_dates, desc=f'{model_name} folds', unit='fold'):
         dataset = datasets[cutoff_date]
+        # Train on everything before the cutoff month, test on the cutoff month only.
         train_df = dataset[dataset['Date'] < cutoff_date].copy()
         test_df = dataset[dataset['Date'] == cutoff_date].copy()
         pred_params, _ = fit_predict_parameter_models(
@@ -282,6 +302,7 @@ def evaluate_parameter_model(
             model_params=model_params,
             progress_label=f'{model_name} models',
         )
+        # WQI is recomputed from the forecast parameters, not predicted directly.
         pred_wqi = pred_params.apply(calc_wqi_from_row, axis=1)
         metric_rows.append(
             {
@@ -308,6 +329,7 @@ def evaluate_parameter_model(
     return pd.DataFrame(metric_rows), pd.DataFrame(prediction_rows)
 
 
+# The four naive baselines, built only from rows before the cutoff (no leakage).
 def build_baseline_predictions(train_df: pd.DataFrame, test_df: pd.DataFrame) -> pd.DataFrame:
     """Create leakage-free WQI baselines from observations before each cutoff."""
     global_mean = float(train_df[TARGET_COL].mean())
@@ -329,6 +351,7 @@ def build_baseline_predictions(train_df: pd.DataFrame, test_df: pd.DataFrame) ->
     return predictions
 
 
+# Score the four baselines on every rolling-origin fold.
 def evaluate_baselines(
     datasets: dict[pd.Timestamp, pd.DataFrame],
     backtest_dates: list[pd.Timestamp],
@@ -366,6 +389,7 @@ def evaluate_baselines(
     return pd.DataFrame(metric_rows), pd.DataFrame(prediction_rows)
 
 
+# Pick the CatBoost setting with the lowest mean RMSE over the last 4 rolling-origin folds (holdout never used).
 def tune_parameter_model(
     datasets: dict[pd.Timestamp, pd.DataFrame],
     feature_cols: list[str],
@@ -410,6 +434,7 @@ def tune_parameter_model(
     tuning_results['selected'] = tuning_results['candidate_name'] == best_name
     return best_name, best_params, tuning_results
 
+# Rolling-origin validation of the direct CatBoost (one model on WQI, observed-visit lags).
 def evaluate_direct_baseline(backtest_dates: list[pd.Timestamp]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     direct_monthly = load_direct_monthly_data()
     direct_dataset = build_direct_dataset(direct_monthly)
@@ -445,6 +470,7 @@ def evaluate_direct_baseline(backtest_dates: list[pd.Timestamp]) -> tuple[pd.Dat
     return direct_dataset, pd.DataFrame(metric_rows), pd.DataFrame(prediction_rows)
 
 
+# Per-model summary of fold metrics (mean and std of RMSE, mean MAE and R2).
 def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     summary = (
         metrics_df.groupby('model')
@@ -463,6 +489,7 @@ def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     return summary
 
 
+# Error summary per model and location.
 def summarize_predictions_by_location(predictions_df: pd.DataFrame) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for (model_name, block, location), group in predictions_df.groupby(['model', 'Block', 'Location']):
@@ -483,6 +510,7 @@ def summarize_predictions_by_location(predictions_df: pd.DataFrame) -> pd.DataFr
 
 
 
+# Error summary per model and month.
 def summarize_predictions_by_month(predictions_df: pd.DataFrame) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for (model_name, date_value), group in predictions_df.groupby(['model', 'Date']):
@@ -502,6 +530,7 @@ def summarize_predictions_by_month(predictions_df: pd.DataFrame) -> pd.DataFrame
 
 
 
+# Per location, how often parameter-first beats direct CatBoost on absolute error.
 def summarize_head_to_head(predictions_df: pd.DataFrame) -> pd.DataFrame:
     pivot = predictions_df.pivot_table(
         index=['Date', 'Block', 'Location', 'Actual_WQI'],
@@ -531,6 +560,7 @@ def summarize_head_to_head(predictions_df: pd.DataFrame) -> pd.DataFrame:
 
 
 
+# Validation error statistics used to size deployment prediction intervals (not a paper number).
 def build_uncertainty_profile(predictions_df: pd.DataFrame, model_name: str) -> dict[str, object]:
     parameter_predictions = predictions_df[predictions_df['model'] == model_name].copy()
     residuals = parameter_predictions['Predicted_WQI'] - parameter_predictions['Actual_WQI']
@@ -558,6 +588,7 @@ def build_uncertainty_profile(predictions_df: pd.DataFrame, model_name: str) -> 
     return profile
 
 
+# Train every model on pre-2025 rows and score the 2025 holdout; also writes persistence error by gap length (Table 11).
 def evaluate_holdout(
     parameter_dataset: pd.DataFrame,
     feature_cols: list[str],
@@ -566,6 +597,7 @@ def evaluate_holdout(
     tuned_model_params: dict[str, object],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """parameter_dataset must be built with origin=HOLDOUT_START (build_origin_dataset)."""
+    # Holdout split: train before 2025-01-01, test on every 2025 observed row.
     train_param = parameter_dataset[parameter_dataset['Date'] < HOLDOUT_START].copy()
     holdout_param = parameter_dataset[parameter_dataset['Date'] >= HOLDOUT_START].copy()
     default_pred_params, _ = fit_predict_parameter_models(
@@ -592,6 +624,7 @@ def evaluate_holdout(
     # Build per-row detail predictions in schema: model,Date,Block,Location,Actual_WQI,Predicted_WQI,Absolute_Error
     detail_rows: list[dict[str, object]] = []
 
+    # Append one model's per-row holdout predictions to detail_rows.
     def _add_details(model_name: str, frame: pd.DataFrame, actual_col: str, pred_vals: pd.Series | np.ndarray) -> None:
         preds = pred_vals.values if hasattr(pred_vals, 'values') else np.asarray(pred_vals)
         for (_, r), p in zip(frame.iterrows(), preds):
@@ -619,6 +652,7 @@ def evaluate_holdout(
     gap_df = pd.DataFrame({'gap_months': holdout_param['Gap_last_obs_months'].to_numpy()})
     for name in ('Persistence', 'KalmanPersistence'):
         gap_df[name] = np.abs(holdout_param[TARGET_COL].to_numpy() - baseline_predictions[name].to_numpy())
+    # Table 11 buckets: months since the last real observation.
     gap_df['bucket'] = pd.cut(gap_df['gap_months'], bins=[0, 1, 2, 3, 6, 100], labels=['1mo', '2mo', '3mo', '4-6mo', '7mo+'])
     gap_summary = gap_df.groupby('bucket', observed=False).agg(
         count=('gap_months', 'size'),
@@ -663,6 +697,7 @@ def evaluate_holdout(
     return pd.DataFrame(rows), detail_df
 
 
+# Fit the eight parameter models on all rows (deployment artifact only).
 def fit_final_parameter_models(
     dataset: pd.DataFrame,
     feature_cols: list[str],
@@ -678,6 +713,7 @@ def fit_final_parameter_models(
     return models
 
 
+# Deployment helper: forecast one location for a future month with an uncertainty band (not used in the paper).
 def predict_future(
     artifact: dict[str, object],
     location: str,
@@ -843,6 +879,7 @@ def predict_future(
     }
 
 
+# Full parameter-first pipeline: per-origin datasets, tuning, rolling-origin validation, holdout, outputs and artifact.
 def main() -> None:
     print('=' * 72)
     print('IRREGULAR-TIME PARAMETER WQI PREDICTOR')
@@ -856,6 +893,7 @@ def main() -> None:
     # Checkpoint 2: pick rolling-origin dates. Row membership does not depend on the
     # Kalman fill, so a cheap dataset without it is enough to count rows per month.
     print('[2/10] Selecting rolling-origin dates...')
+    # Cheap dataset (no Kalman fill) just to count rows per month and choose the cutoffs.
     row_index = build_parameter_feature_dataset(parameter_monthly)
     validation_rows = row_index[row_index['Date'] < HOLDOUT_START]
     holdout_rows = row_index[row_index['Date'] >= HOLDOUT_START]
@@ -869,6 +907,7 @@ def main() -> None:
     # Checkpoints 3-5: one dataset per forecast origin. For each origin the Kalman
     # variance parameters and the Sen's slopes use only observations before it.
     print('[3/10] Building per-origin datasets (causal Kalman lag source and slopes)...')
+    # A separate causal dataset is built for every cutoff and for the holdout start.
     origins = [*validation_dates, HOLDOUT_START]
     datasets = build_origin_datasets(parameter_monthly, origins)
     parameter_dataset = datasets[HOLDOUT_START]
@@ -969,8 +1008,9 @@ def main() -> None:
     holdout_detail_df.to_csv(OUTPUT_DIR / 'holdout_predictions_detail.csv', index=False)
 
     # Deployment model only (not used for any reported metric): all data are available.
+    # Deployment model only: may use all data, since it is not used for any reported metric.
     final_fill = kalman_fill_monthly_dataset(parameter_monthly, fit_before=None)
-    final_dataset = attach_sens_slopes(build_parameter_feature_dataset(parameter_monthly, final_fill), compute_sens_slopes(parameter_monthly))
+    final_dataset = attach_causal_sens_slopes(build_parameter_feature_dataset(parameter_monthly, final_fill), parameter_monthly, None)
     slopes_df = compute_sens_slopes(parameter_monthly)
     final_models = fit_final_parameter_models(final_dataset, feature_cols, model_params=tuned_model_params)
     artifact = {

@@ -16,6 +16,7 @@ for st, g in m.groupby('Station'):
         s = g[['t', par]].dropna()
         if len(s) < 5: continue
         t = s.t.to_numpy(); y = s[par].to_numpy()
+        # Leave-one-out masking: hide each interior observation and re-impute it from the others.
         for k in range(1, len(t)-1):                      # interior points only
             keep = np.arange(len(t)) != k
             tt, yy = t[keep], y[keep]; tk = t[k]
@@ -23,6 +24,7 @@ for st, g in m.groupby('Station'):
             spl = float(interp1d(tt, yy, kind='quadratic')(tk)) if len(tt) >= 3 else np.nan
             grid = np.arange(t.min(), t.max()+1); z = np.full(len(grid), np.nan); z[tt-t.min()] = yy
             try:
+                # Kalman here is a two-sided local-level smoother (fine for imputation accuracy; not used as a lag source).
                 kal = float(UnobservedComponents(z, 'llevel').fit(disp=False).smoothed_state[0][tk-t.min()])
             except Exception: kal = np.nan
             rows.append(dict(Station=st, param=par, gap=int(t[k+1]-t[k-1]), y=y[k], linear=lin, spline=spl, kalman=kal, mean=yy.mean()))
@@ -30,6 +32,7 @@ D = pd.DataFrame(rows); D.to_csv(R/'reproducibility_results/imputation_masking_p
 out = []
 for par, g in D.groupby('param'):
     g = g.dropna(); sd = g.y.std()
+    # Normalised RMSE = RMSE / SD of the masked values; 1.0 is no better than a constant.
     out.append(dict(param=par, n=len(g), **{f'nrmse_{c}': np.sqrt(((g.y-g[c])**2).mean())/sd for c in ['linear','spline','kalman','mean']}))
 o = pd.DataFrame(out).round(3); print(o.to_string(index=False))
 g = D.dropna(); g['gapbin'] = pd.cut(g.gap, [0,4,8,100], labels=['<=4','5-8','>8'])

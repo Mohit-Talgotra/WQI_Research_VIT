@@ -28,10 +28,12 @@ CATEGORICAL_COLS = ["Station"]  # Block|Location, so same-named locations in two
 MODEL_NAME = "GAM"
 
 
+# Root mean squared error.
 def rmse(y_true: pd.Series | np.ndarray, y_pred: pd.Series | np.ndarray) -> float:
     return float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
 
+# Add a decimal-year column (year + (month - 1)/12).
 def add_decimal_year(dataset: pd.DataFrame) -> pd.DataFrame:
     if "decimal_year" in dataset.columns:
         return dataset
@@ -40,6 +42,7 @@ def add_decimal_year(dataset: pd.DataFrame) -> pd.DataFrame:
     return dataset
 
 
+# GAM inputs: time trend, previous WQI, gap to it, month sine/cosine, station.
 def get_gam_feature_columns() -> list[str]:
     return [
         "decimal_year",
@@ -51,6 +54,7 @@ def get_gam_feature_columns() -> list[str]:
     ]
 
 
+# Integer-encode stations from the training set; unseen stations become -1.
 def encode_categoricals(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -71,6 +75,7 @@ def encode_categoricals(
     return train_out, test_out, encoders
 
 
+# Build numeric matrices: fill NaN with training medians and clip test inputs to the training range.
 def prepare_xy(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -87,6 +92,7 @@ def prepare_xy(
 
     # Clip lag and seasonal inputs to the training range (splines are unreliable outside it).
     # decimal_year is not clipped: it enters linearly, so the fitted trend extrapolates.
+    # Decision: splines are unreliable outside the training range, so clip; the linear time trend is allowed to extrapolate.
     clip_cols = [col for col in numeric_cols if col != "decimal_year"]
     train_mins = x_train[clip_cols].min()
     train_maxs = x_train[clip_cols].max()
@@ -99,6 +105,7 @@ def prepare_xy(
     return x_train.to_numpy(dtype=float), x_test.to_numpy(dtype=float)
 
 
+# GAM: linear year term + cubic splines for lag, gap and season + a station factor.
 def build_gam() -> LinearGAM:
     return LinearGAM(
         l(0)  # decimal_year: linear trend
@@ -110,6 +117,7 @@ def build_gam() -> LinearGAM:
     )
 
 
+# Fit the GAM, choosing the smoothing penalty from 13 values (1e-3 to 1e3) by pygam's grid search.
 def fit_gam(x_train: np.ndarray, y_train: np.ndarray) -> LinearGAM:
     gam = build_gam()
     lam_grid = np.logspace(-3, 3, 13)
@@ -119,6 +127,7 @@ def fit_gam(x_train: np.ndarray, y_train: np.ndarray) -> LinearGAM:
 STATION_TERM = 5  # index of the f(Station) term in build_gam
 
 
+# Predict; for stations not in training, remove the station effect instead of using a wrong one.
 def predict_gam(model: LinearGAM, x: np.ndarray) -> np.ndarray:
     """Predict; rows whose station was not in the training data get no station effect."""
     unseen = x[:, STATION_TERM] < 0
@@ -130,6 +139,7 @@ def predict_gam(model: LinearGAM, x: np.ndarray) -> np.ndarray:
     return pred
 
 
+# Rolling-origin validation of the GAM on the same cutoffs as the other forecasters.
 def rolling_origin_gam_backtest(
     dataset: pd.DataFrame,
     backtest_dates: list[pd.Timestamp],
@@ -176,6 +186,7 @@ def rolling_origin_gam_backtest(
     return pd.DataFrame(metric_rows), pd.DataFrame(prediction_rows)
 
 
+# Train on pre-2025 rows and score the 2025 holdout.
 def evaluate_gam_holdout(dataset: pd.DataFrame, feature_cols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     train_df = dataset[dataset["Date"] < HOLDOUT_START].copy()
     holdout_df = dataset[dataset["Date"] >= HOLDOUT_START].copy()
@@ -211,6 +222,7 @@ def evaluate_gam_holdout(dataset: pd.DataFrame, feature_cols: list[str]) -> tupl
     return holdout_metrics, holdout_predictions
 
 
+# Average per-fold metrics.
 def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     if metrics_df.empty:
         return pd.DataFrame()
@@ -230,6 +242,7 @@ def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+# Run GAM rolling-origin validation and holdout, and write the result files.
 def main() -> None:
     print("=" * 72)
     print("GAM WQI FORECASTER")

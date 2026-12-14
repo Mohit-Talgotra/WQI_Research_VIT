@@ -13,6 +13,7 @@ OUTPUT_DIR = ROOT / 'src' / 'data'
 
 PARAMETER_STANDARDS = {
     'pH_mean': {'Sn': 8.5, 'Videal': 7.0, 'min': 0.0, 'max': 14.0},
+    # min/max are the physical bounds used to clip interpolated values.
     'TDS_mean': {'Sn': 500.0, 'Videal': 0.0, 'min': 0.0, 'max': 10000.0},
     'Hardness_mean': {'Sn': 200.0, 'Videal': 0.0, 'min': 0.0, 'max': 5000.0},
     'Chloride_mean': {'Sn': 250.0, 'Videal': 0.0, 'min': 0.0, 'max': 5000.0},
@@ -30,6 +31,7 @@ import os
 
 SUBINDEX_CAP = 300.0  # fixed; previously read from the WQI_SUBINDEX_CAP environment variable
 
+# WQI of one row from its eight parameter values (BIS limits, sub-index capped at 300).
 def calc_wqi_from_row(row: pd.Series) -> float:
     total = 0.0
     for param, spec in PARAMETER_STANDARDS.items():
@@ -38,9 +40,11 @@ def calc_wqi_from_row(row: pd.Series) -> float:
         total += float(np.clip(qn, 0.0, SUBINDEX_CAP)) * WEIGHTS[param]
     return total
 
+# Decimal year: year + (month - 1)/12.
 def calculate_decimal_year(dates: pd.Series) -> pd.Series:
     return dates.dt.year + (dates.dt.month - 1) / 12.0
 
+# Fill a location's monthly gaps between its first and last observation by linear or quadratic-spline interpolation.
 def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFrame:
     group = group.sort_values('Date').reset_index(drop=True)
     if len(group) < 2:
@@ -50,6 +54,7 @@ def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFram
 
     min_date = group['Date'].min()
     max_date = group['Date'].max()
+    # Grid spans only first to last observation, so nothing is extrapolated beyond the data.
     full_dates = pd.date_range(start=min_date, end=max_date, freq='MS')
     
     # Reindex to full dates
@@ -74,6 +79,7 @@ def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFram
     for param in PARAMETER_COLS:
         y_obs = df_merged.loc[observed_mask, param].values
         
+        # A quadratic spline needs 3+ points; with fewer, fall back to linear.
         if method == 'linear' or len(x_obs) < 3:
             f = interp1d(x_obs, y_obs, kind='linear', fill_value='extrapolate')
         elif method == 'spline':
@@ -86,6 +92,7 @@ def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFram
         y_interp = f(x)
         # Apply physical boundary limits (clipping)
         spec = PARAMETER_STANDARDS[param]
+        # Splines can overshoot between sparse points; clip to physical bounds.
         y_interp = np.clip(y_interp, spec['min'], spec['max'])
         df_merged[param] = y_interp
 
@@ -94,6 +101,7 @@ def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFram
     # values are identical in the original and interpolated panels.
     observed_wqi = df_merged['WQI_mean'].copy()
     df_merged['WQI_mean'] = df_merged.apply(calc_wqi_from_row, axis=1)
+    # Observed months keep their measured WQI, so original and interpolated panels agree there.
     df_merged.loc[observed_mask, 'WQI_mean'] = observed_wqi[observed_mask]
     
     # Recalculate Year, Month
@@ -102,6 +110,7 @@ def interpolate_location_series(group: pd.DataFrame, method: str) -> pd.DataFram
     
     return df_merged
 
+# Write the linear and spline interpolated panels (used only for trend illustration).
 def main() -> None:
     print("=" * 72)
     print("RUNNING TEMPORAL INTERPOLATION AND DECIMAL YEAR CALCULATION")

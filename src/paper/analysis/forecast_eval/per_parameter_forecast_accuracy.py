@@ -18,6 +18,7 @@ ds = pf.build_origin_dataset(pm, pf.HOLDOUT_START)
 fc = pf.get_parameter_feature_columns() + get_sens_slope_feature_columns()
 tr = ds[ds.Date < pf.HOLDOUT_START]
 te = ds[ds.Date >= pf.HOLDOUT_START]
+#default parameter-first models, scored per parameter against persistence, Kalman persistence and the location mean.
 pred, _ = pf.fit_predict_parameter_models(tr, te, fc, model_params=pf.DEFAULT_PARAMETER_MODEL_PARAMS)
 
 rows = []
@@ -33,6 +34,7 @@ for p in pf.PARAMETER_COLS:
                      r2_model=r2_score(y, pred[p]), r2_persistence=r2_score(y, naive), r2_kalman_persistence=r2_score(y, kalman)))
 o = pd.DataFrame(rows)
 for c in ['model', 'persistence', 'kalman_persistence']:
+    #rmse / holdout SD: above 1 means worse than a constant at the holdout mean.
     o[f'nrmse_{c}'] = o[f'rmse_{c}'] / o.sd
 print(o.round(3).to_string(index=False))
 o.round(4).to_csv(R / 'reproducibility_results/per_parameter_holdout_accuracy.csv', index=False)

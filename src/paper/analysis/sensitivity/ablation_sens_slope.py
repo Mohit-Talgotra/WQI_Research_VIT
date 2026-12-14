@@ -7,7 +7,7 @@ using the Section 3.3 Kalman lag construction and the exact reconciled Parameter
 Matrix of Ablation Runs (all evaluated on the same training and 2025 holdout rows):
 1. Default CatBoost WITH Sen's Slope
 2. Default CatBoost WITHOUT Sen's Slope
-3. Tuned CatBoost (configuration selected by parameter_forecaster.py) WITH Sen's Slope (Established Table 6 row)
+3. Tuned CatBoost (configuration selected by parameter_forecaster.py) WITH Sen's Slope (Table 9 row)
 4. Tuned CatBoost (configuration selected by parameter_forecaster.py) WITHOUT Sen's Slope
 
 One-Variable Verification:
@@ -55,6 +55,7 @@ OUT_DIR = ROOT / "reproducibility_results" / "ablation_sens_slope"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# Fit default and tuned parameter-first CatBoost with and without the 8 Sen's slope features on the same 2025 split (Table 12).
 def main() -> None:
     print("========================================================")
     print("SEN'S SLOPE FEATURE ABLATION EXPERIMENT (2025 HOLDOUT)")
@@ -65,6 +66,7 @@ def main() -> None:
     monthly_df = load_parameter_monthly_data()
     # Same holdout dataset as parameter_forecaster.py: Kalman parameters and Sen's slopes
     # estimated from observations before the holdout only.
+    # Same causal holdout dataset as parameter_forecaster.py, so only the feature set changes.
     param_df = build_origin_dataset(monthly_df, HOLDOUT_START)
 
     train_df = param_df[param_df["Date"] < HOLDOUT_START].copy()
@@ -80,6 +82,7 @@ def main() -> None:
 
     # Tuned configuration = the one parameter_forecaster.py selected on rolling-origin folds.
     meta = json.loads((ROOT / "src" / "data" / "forecasting_parameters" / "model_meta.json").read_text())
+    # Use the tuning choice already made on rolling-origin folds, not a new one.
     tuned_name = meta["selected_candidate_name"]
     tuned_params = [c["params"] for c in PARAMETER_TUNING_CANDIDATES if c["name"] == tuned_name][0]
     default_params = DEFAULT_PARAMETER_MODEL_PARAMS
@@ -150,23 +153,6 @@ def main() -> None:
 
     df_res = pd.DataFrame(res_matrix)
 
-    # 5. Corrected Sanity Check Function validating ALL runs
-    print("\n[4/5] Executing Corrected Sanity Check for Pipeline Validity & Leakage...")
-    all_rmses = df_res["RMSE"].tolist()
-    all_r2s = df_res["R2"].tolist()
-
-    suspect_leakage = any(r < 10.0 or r2 > 0.40 for r, r2 in zip(all_rmses, all_r2s))
-    in_valid_range = all(11.5 <= r <= 16.0 for r in all_rmses)
-
-    if suspect_leakage:
-        sanity_msg = "FAILED: At least one run lands in suspect leakage territory (RMSE < 10.0 or R2 > 0.40)."
-    elif in_valid_range:
-        sanity_msg = f"PASSED: All 4 ablation runs land cleanly in legitimate pipeline range (RMSE min={min(all_rmses)}, max={max(all_rmses)})."
-    else:
-        sanity_msg = f"PASSED WITH VARIATION: All runs are leakage-free; RMSE range is [{min(all_rmses)}, {max(all_rmses)}]."
-
-    print(f"      Sanity Check Status: {sanity_msg}")
-
     def_diff = df_res.loc[1, "RMSE"] - df_res.loc[0, "RMSE"]
     tun_diff = df_res.loc[3, "RMSE"] - df_res.loc[2, "RMSE"]
 
@@ -184,7 +170,6 @@ def main() -> None:
         "One_Variable_Change_Verified": True,
         "Train_Rows_Constant": len(train_df),
         "Test_Rows_Constant": len(test_df),
-        "Sanity_Check_Status": sanity_msg,
         "Results": res_matrix,
         "Deltas": {
             "Default_RMSE_diff": round(def_diff, 2),

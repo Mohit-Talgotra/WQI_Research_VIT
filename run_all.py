@@ -2,6 +2,7 @@
 
 Usage (from anywhere, with the project's Python environment):
     python run_all.py              # full run (about 30-60 minutes; the CatBoost models dominate)
+    python run_parallel.py         # same steps, with the slow independent ones side by side
     python run_all.py --from src/paper/forecasting/parameter_forecaster.py   # resume from a step
 
 Each step is a separate script; the run stops at the first failure. The only input is the
@@ -19,6 +20,11 @@ STEPS = [
     "src/paper/preprocessing/audit.py",
     "src/paper/preprocessing/monthly.py",
     "src/paper/preprocessing/interpolation.py",
+    # annual Salem-block reconstruction: LOGO, SHAP and the 2024 holdout
+    "src/paper/preprocessing/build_annual_dataset.py",
+    "src/paper/analysis/annual/logo_knn_gb.py",
+    "src/paper/analysis/annual/shap_attribution.py",
+    "src/paper/analysis/annual/temporal_holdout.py",
     # trends and gap filling
     "src/paper/analysis/trends/trend_analysis.py",
     "src/paper/analysis/trends/temporal_mixed_effects.py",
@@ -33,14 +39,10 @@ STEPS = [
     "src/paper/analysis/forecast_eval/paired_bootstrap.py",
     "src/paper/analysis/forecast_eval/per_parameter_forecast_accuracy.py",
     "src/paper/analysis/sensitivity/ablation_sens_slope.py",
-    # figures and the before/after report
-    "src/paper/figures/generate_paper_figures.py",
-    "src/paper/figures/fig7_forecast_benchmark.py",
-    "src/paper/compare_before_after.py",
-    "src/paper/compare_fix_hierarchical_gam.py",
+    "src/paper/analysis/sensitivity/two_pass_smoother_check.py",
 ]
-# one-file-per-item scripts: each paper table (reproducibility_results/paper_tables/) and
-# figure (figures/paper_numbered/) on its own, from the results above
+# one file per paper table and per figure
+# from the results above
 STEPS += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "src/paper/tables").glob("table_*.py"))
 STEPS += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "src/paper/figures/by_number").glob("[fs]*.py"))
 

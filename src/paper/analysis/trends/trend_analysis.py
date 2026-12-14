@@ -3,6 +3,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 import pymannkendall as mk
+from statsmodels.stats.multitest import multipletests
 
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
@@ -21,12 +22,14 @@ PARAMETER_COLS = [
     'WQI_mean'
 ]
 
+# Mann-Kendall test and Sen's slope per location and on the district monthly mean, for one panel.
 def run_mk_analysis(df: pd.DataFrame, dataset_name: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     # 1. Per Location Trend Analysis
     location_rows = []
     for (block, location), group in df.groupby(['Block', 'Location']):
         group = group.sort_values('Date').reset_index(drop=True)
         # We need at least 4 observations for Mann-Kendall test
+        # MK needs at least 4 points; shorter location series are skipped.
         if len(group) < 4:
             continue
             
@@ -55,9 +58,16 @@ def run_mk_analysis(df: pd.DataFrame, dataset_name: str) -> tuple[pd.DataFrame, 
                 pass
                 
     df_location = pd.DataFrame(location_rows)
+    # Benjamini-Hochberg false-discovery-rate q-values across locations, per parameter.
+    if not df_location.empty:
+        # Benjamini-Hochberg FDR across locations, separately for each parameter.
+        df_location['q_value_bh'] = df_location.groupby('Parameter')['p_value'].transform(
+            lambda p: multipletests(p, method='fdr_bh')[1])
+        df_location['significant_bh'] = df_location['q_value_bh'] < 0.05
     
     # 2. Global Trend Analysis (averaged across Salem Block)
     global_rows = []
+    # District series = mean over whichever locations were sampled in each month.
     global_monthly = df.groupby('Date')[PARAMETER_COLS].mean().reset_index().sort_values('Date')
     
     for param in PARAMETER_COLS:
@@ -76,7 +86,7 @@ def run_mk_analysis(df: pd.DataFrame, dataset_name: str) -> tuple[pd.DataFrame, 
                 'z_stat': float(res.z),
                 'sens_slope': float(res.slope),
                 'intercept': float(res.intercept),
-                'n_obs': len(series)
+                'n_obs': len(series),
             })
         except Exception as e:
             pass
@@ -85,6 +95,7 @@ def run_mk_analysis(df: pd.DataFrame, dataset_name: str) -> tuple[pd.DataFrame, 
     
     return df_location, df_global
 
+# Run the trend tests on the observed, linear and spline panels and save the summaries (Table 4).
 def main() -> None:
     print("=" * 72)
     print("RUNNING MANN-KENDALL TREND TEST AND SEN'S SLOPE ESTIMATION")
@@ -126,7 +137,7 @@ def main() -> None:
     df_loc_total.to_csv(loc_out, index=False)
     df_glob_total.to_csv(glob_out, index=False)
     # Same files in the paper's reproducibility folder (Table 4, Section 4.1).
-    repro_dir = ROOT / 'reproducibility_results' / 'table1_trend_analysis'
+    repro_dir = ROOT / 'reproducibility_results' / 'table_04_trend_analysis'
     repro_dir.mkdir(parents=True, exist_ok=True)
     df_loc_total.to_csv(repro_dir / 'trend_summary_per_location.csv', index=False)
     df_glob_total.to_csv(repro_dir / 'trend_summary_global.csv', index=False)

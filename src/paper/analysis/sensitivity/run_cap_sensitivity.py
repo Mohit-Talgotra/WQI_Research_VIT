@@ -28,6 +28,7 @@ STANDARDS = {
 K = 1.0 / sum(1.0 / sn for sn, _ in STANDARDS.values())
 
 
+# Recompute WQI with the sub-index capped at 200, 300 and uncapped, and compare index, Fluoride share and classes.
 def main() -> None:
     rec = pd.read_csv(RECORDS)
     rec = rec[rec["date_ok"]].copy()

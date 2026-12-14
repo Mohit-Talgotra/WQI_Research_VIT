@@ -9,3 +9,4 @@ venv
 intermediate_results
 reproducibility_results
 archive
+logs/

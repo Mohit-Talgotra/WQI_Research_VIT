@@ -1,4 +1,4 @@
-"""Hierarchical local-level state-space forecaster (paper Section 3.3, Tables 10-12).
+"""Hierarchical local-level state-space forecaster (paper Section 3.3, Tables 8-10).
 
 Each location's index follows a local level observed with noise. The level starts from a
 prior shrunk between its block mean and the district mean, and is updated with a Kalman
@@ -41,6 +41,9 @@ from src.paper.forecasting.parameter_forecaster import (
 OUT_DIR = ROOT / "reproducibility_results" / "hierarchical_state_space"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+# Three fixed settings, not a tuned optimum: the one selected on rolling-origin sits at the edge
+# of all three ranges, and a 180-setting grid (2026-12-03 scratch check) also picked an edge.
+# `selected_at_grid_edge` in the summary records this.
 CONFIGS = [
     ("obs=6, level=4, shrink=0.3", 6.0, 4.0, 0.3),
     ("obs=8, level=3, shrink=0.5", 8.0, 3.0, 0.5),
@@ -48,15 +51,18 @@ CONFIGS = [
 ]
 
 
+# Whole calendar months from earlier to later.
 def months_between(later: pd.Timestamp, earlier: pd.Timestamp) -> int:
     return (later.year - earlier.year) * 12 + (later.month - earlier.month)
 
 
+# District mean, block means and pooled within-location block slopes, from data before the origin.
 def estimate(obs: pd.DataFrame) -> dict:
     """District mean, block means and block trends from observations before the origin."""
     block_slopes = {}
     for block, b in obs.groupby("Block"):
         t = b.groupby("Location")["Date"].transform(lambda d: d.dt.year * 12 + d.dt.month).astype(float)
+        # Centre time and WQI within each location, so the slope reflects within-location change only.
         t_c = t - t.groupby(b["Location"]).transform("mean")
         y_c = b[TARGET_COL] - b.groupby("Location")[TARGET_COL].transform("mean")
         denom = float((t_c ** 2).sum())
@@ -68,11 +74,13 @@ def estimate(obs: pd.DataFrame) -> dict:
     }
 
 
+# Kalman-style local-level filter over one location's earlier observations, then project to the target month.
 def forecast(est: dict, history: pd.DataFrame, block: str, target: pd.Timestamp,
              obs_sigma: float, level_sigma: float, shrink: float) -> float:
     """Filter one location's observations dated before `target`, then project to `target`."""
     block_mean = est["block_means"].get(block, est["global_mean"])
     slope = est["block_slopes"].get(block, 0.0)
+    # Start level is shrunk between the block mean and the district mean (partial pooling).
     level = shrink * block_mean + (1.0 - shrink) * est["global_mean"]
     var = obs_sigma ** 2
     prev = None
@@ -81,6 +89,7 @@ def forecast(est: dict, history: pd.DataFrame, block: str, target: pd.Timestamp,
             dt = max(1, months_between(date, prev))
             level += slope * dt
             var += level_sigma ** 2 * dt
+        # Standard Kalman update of the level with each observation.
         gain = var / (var + obs_sigma ** 2)
         level += gain * (float(y) - level)
         var *= 1.0 - gain
@@ -90,6 +99,7 @@ def forecast(est: dict, history: pd.DataFrame, block: str, target: pd.Timestamp,
     return level + slope * max(0, months_between(target, prev))
 
 
+# Forecast every test row using only that location's observations dated before the row.
 def predict(est: dict, obs: pd.DataFrame, test: pd.DataFrame, cfg: tuple) -> np.ndarray:
     by_loc = {k: g.sort_values("Date") for k, g in obs.groupby(["Block", "Location"])}
     empty = obs.iloc[:0]
@@ -99,10 +109,12 @@ def predict(est: dict, obs: pd.DataFrame, test: pd.DataFrame, cfg: tuple) -> np.
     ])
 
 
+# RMSE, MAE and R2.
 def metrics(y_true, y_pred) -> dict[str, float]:
     return {"rmse": calc_rmse(y_true, y_pred), "mae": float(mean_absolute_error(y_true, y_pred)), "r2": float(r2_score(y_true, y_pred))}
 
 
+# Compare 3 fixed settings on rolling-origin folds, pick one by mean RMSE, then score it on the 2025 holdout.
 def main() -> None:
     monthly = load_parameter_monthly_data()[["Block", "Location", "Date", "WQI_mean"]].rename(columns={"WQI_mean": TARGET_COL})
     # Evaluation rows are the same as for the other forecasters: every observed month that
@@ -152,7 +164,10 @@ def main() -> None:
     hold = holdout_metrics[holdout_metrics["selected_on_rolling_origin"]].iloc[0]
     summary = {
         "selected_config": selected,
-        "selection_rule": "lowest mean RMSE over the rolling-origin folds before the holdout",
+        "selection_rule": "lowest mean RMSE over the rolling-origin folds before the holdout, among three fixed settings",
+        "selected_at_grid_edge": bool(all(
+            v in (min(c[i] for c in CONFIGS), max(c[i] for c in CONFIGS))
+            for i, v in zip((1, 2, 3), next(c for c in CONFIGS if c[0] == selected)[1:]))),
         "rolling_origin_folds": [d.date().isoformat() for d in folds],
         "rolling_origin_mean_rmse": round(float(sel["mean_rmse"]), 4),
         "rolling_origin_fold_rmse_min": round(float(cv[cv.config == selected].rmse.min()), 4),

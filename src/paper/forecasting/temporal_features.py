@@ -19,21 +19,29 @@ PARAMETER_COLS = [
     "Nitrate_mean",
 ]
 
+# True only for the F9 check (two_pass_smoother_check.py): gap months then take the two-pass
+# smoothed level, which uses later observations. The paper pipeline keeps the causal filter.
+USE_SMOOTHER = False
 
+
+# Decimal year: year + (month - 1)/12.
 def _decimal_year(dates: pd.Series) -> pd.Series:
     return dates.dt.year + (dates.dt.month - 1) / 12.0
 
 
+# Theil-Sen (Sen's) slope: median of all pairwise slopes, in units per year.
 def _median_pairwise_slope(years: np.ndarray, values: np.ndarray) -> float:
     slopes: list[float] = []
     for idx in range(len(values) - 1):
         year_deltas = years[idx + 1 :] - years[idx]
+        # Pairs in the same month have no time difference and are skipped.
         valid = year_deltas != 0
         if np.any(valid):
             slopes.extend(((values[idx + 1 :][valid] - values[idx]) / year_deltas[valid]).tolist())
     return float(np.median(slopes)) if slopes else np.nan
 
 
+# Sen's slope and MK trend per location from all rows given (only used for the deployment artifact).
 def compute_sens_slopes(monthly_df: pd.DataFrame) -> pd.DataFrame:
     """
     Compute Sen's slope features for each (Block, Location) time series.
@@ -67,17 +75,47 @@ def compute_sens_slopes(monthly_df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# Join per-location Sen's slopes onto a feature table.
 def attach_sens_slopes(feature_df: pd.DataFrame, slopes_df: pd.DataFrame) -> pd.DataFrame:
     """Left-join Sen's slope features onto a feature dataset."""
     return feature_df.merge(slopes_df, on=["Block", "Location"], how="left")
 
 
+# Leakage-free slopes: each row uses only its location's observations before min(row date, origin).
+def attach_causal_sens_slopes(feature_df: pd.DataFrame, monthly_df: pd.DataFrame, origin: pd.Timestamp | None) -> pd.DataFrame:
+    """FIX 1: each row's slopes use only that location's observations dated before
+    min(row Date, origin), so a training row's slope never contains its own target or later values."""
+    cache: dict[tuple, dict[str, float]] = {}
+    groups = {k: g.sort_values("Date") for k, g in monthly_df.groupby(["Block", "Location"], sort=False)}
+    out = []
+    for block, location, date in zip(feature_df["Block"], feature_df["Location"], feature_df["Date"]):
+        # Decision: history is capped at the forecast origin, so slopes never see the target or the holdout.
+        cutoff = date if origin is None else min(date, origin)
+        key = (block, location, cutoff)
+        if key not in cache:
+            g = groups.get((block, location))
+            g = g[g["Date"] < cutoff] if g is not None else monthly_df.iloc[:0]
+            yrs = _decimal_year(g["Date"]).to_numpy(dtype=float)
+            row = {}
+            for param in PARAMETER_COLS:
+                ok = g[param].notna().to_numpy()
+                # Fewer than 4 earlier observations: slope left missing (CatBoost handles NaN).
+                row[f"{param}_sens_slope"] = (
+                    _median_pairwise_slope(yrs[ok], g[param].to_numpy(dtype=float)[ok]) if ok.sum() >= 4 else np.nan
+                )
+            cache[key] = row
+        out.append(cache[key])
+    return pd.concat([feature_df.reset_index(drop=True), pd.DataFrame(out)], axis=1)
+
+
+# Names of the eight Sen's slope feature columns.
 def get_sens_slope_feature_columns() -> list[str]:
     """Return the numeric Sen's slope columns used as model features."""
     return [f"{param}_sens_slope" for param in PARAMETER_COLS]
 
 
 
+# Fill one parameter's gap months at one location with the causal (filtered) local-linear-trend Kalman level.
 def kalman_fill_location(group: pd.DataFrame, param: str, fit_before: pd.Timestamp | None) -> pd.DataFrame:
     """
     Add a Kalman-filled value column for one parameter at one location.
@@ -97,9 +135,11 @@ def kalman_fill_location(group: pd.DataFrame, param: str, fit_before: pd.Timesta
     series = group.set_index("Date")[param].asfreq("MS")
     observed_mask = ~series.isna()
     filled_col = f"{param}_kalman_filled"
+    # Variance parameters are estimated only from data before the forecast origin.
     estimation = series if fit_before is None else series[series.index < fit_before]
     fallback = series.ffill()
 
+    # Too little data to fit the model: carry the last observation forward (still causal).
     if estimation.notna().sum() < 3:
         group[filled_col] = group["Date"].map(fallback)
         return group
@@ -108,17 +148,25 @@ def kalman_fill_location(group: pd.DataFrame, param: str, fit_before: pd.Timesta
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ConvergenceWarning)
             params = UnobservedComponents(estimation, level="local linear trend").fit(disp=False, maxiter=200).params
-            result = UnobservedComponents(series, level="local linear trend").filter(params)
-        filtered_level = pd.Series(result.filtered_state[0], index=series.index)
+            # filter(), not smooth(): the filtered state at month t uses observations up to t only (no future leakage).
+            # smooth() runs only when USE_SMOOTHER is set, for the F9 check.
+            model = UnobservedComponents(series, level="local linear trend")
+            result = model.smooth(params) if USE_SMOOTHER else model.filter(params)
+        state = result.smoothed_state if USE_SMOOTHER else result.filtered_state
+        filtered_level = pd.Series(state[0], index=series.index)
         filled_series = series.copy()
-        filled_series.loc[~observed_mask] = filtered_level.loc[~observed_mask]
+        # FIX 2: concentrations cannot be negative; the trend can carry the level below 0 in a gap.
+        # Only gap months are filled; observed months keep their measured values. Clip at 0: concentrations cannot be negative.
+        filled_series.loc[~observed_mask] = filtered_level.loc[~observed_mask].clip(lower=0.0)
         group[filled_col] = group["Date"].map(filled_series)
+    # If the Kalman fit fails, fall back to last observation carried forward.
     except Exception:
         group[filled_col] = group["Date"].map(fallback)
 
     return group
 
 
+# Build each location's full monthly spine (first to last observation) and Kalman-fill every parameter.
 def kalman_fill_monthly_dataset(monthly_df: pd.DataFrame, fit_before: pd.Timestamp | None) -> pd.DataFrame:
     """
     Build complete monthly location spines and Kalman-fill parameter gaps.
@@ -135,6 +183,7 @@ def kalman_fill_monthly_dataset(monthly_df: pd.DataFrame, fit_before: pd.Timesta
         full_dates = pd.date_range(group["Date"].min(), group["Date"].max(), freq="MS")
         spine = pd.DataFrame({"Date": full_dates, "Block": block, "Location": location})
         merged = spine.merge(group, on=["Block", "Location", "Date"], how="left")
+        # is_observed marks real rows; filled rows are used only as lag sources, never as targets.
         merged["is_observed"] = merged["is_observed"].fillna(False).astype(bool)
 
         for param in PARAMETER_COLS:

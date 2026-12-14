@@ -7,8 +7,8 @@ from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import StandardScaler
 
 # Output directories
-t3_dir = r"c:\Mohit\Repositories\WQI_Research_VIT\reproducibility_results\table3_logo_cv"
-t4_dir = r"c:\Mohit\Repositories\WQI_Research_VIT\reproducibility_results\table4_temporal_holdout"
+t3_dir = r"c:\Mohit\Repositories\WQI_Research_VIT\reproducibility_results\table_06_logo_cv"
+t4_dir = r"c:\Mohit\Repositories\WQI_Research_VIT\reproducibility_results\table_07_temporal_holdout"
 os.makedirs(t3_dir, exist_ok=True)
 os.makedirs(t4_dir, exist_ok=True)
 

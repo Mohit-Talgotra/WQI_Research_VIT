@@ -496,12 +496,12 @@ def fig_model_schematics():
 # ---------------------------------------------------------------------------
 # C. Spatial generalisation
 # ---------------------------------------------------------------------------
-LOGO_FOLD = {m: pd.read_csv(REPRO / "table3_logo_cv" / f"fold_details_{m}.csv")
+LOGO_FOLD = {m: pd.read_csv(REPRO / "table_06_logo_cv" / f"fold_details_{m}.csv")
              for m in ["KNN", "KNN_param", "GradientBoosting", "RandomForest", "MeanBaseline", "LinearRegression"]}
 
 
 def fig_logo_bars():
-    s = pd.read_csv(REPRO / "table3_logo_cv" / "logo_model_comparison.csv")
+    s = pd.read_csv(REPRO / "table_06_logo_cv" / "logo_model_comparison.csv")
     s["key"] = s["model"].replace({"KNN": "KNN_full"})
     order = ["KNN_full", "KNN_param", "GradientBoosting", "RandomForest", "MeanBaseline"]
     s = s.set_index("key").loc[order]
@@ -594,7 +594,7 @@ def crossplot(ax, actual, pred, key, i, lim, xlabel="Observed Water Quality Inde
 
 
 def fig_2024_crossplots():
-    t = pd.read_csv(REPRO / "table4_temporal_holdout" / "temporal_holdout_predictions.csv")
+    t = pd.read_csv(REPRO / "table_07_temporal_holdout" / "temporal_holdout_predictions.csv")
     order = ["GradientBoosting", "KNN", "RandomForest", "LinearRegression"]
     lim = (20, 80)
     assert t.Actual_WQI.between(*lim).all() and t.Predicted_WQI.between(*lim).all()

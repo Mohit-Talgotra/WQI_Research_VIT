@@ -21,6 +21,7 @@ from xgboost import XGBRegressor
 ROOT = Path(__file__).resolve().parents[3]
 OUTPUT_DIR = ROOT / 'src' / 'data' / 'forecasting_v2'
 
+# Parameters used as lag features by the direct model (note: Total Alkalinity is not included).
 PARAMETER_ALIASES = {
     'pH_mean': 'ph',
     'TDS_mean': 'tds',
@@ -29,6 +30,7 @@ PARAMETER_ALIASES = {
     'Fluoride_mean': 'fluoride',
     'Sulphate_mean': 'sulphate',
     'Nitrate_mean': 'nitrate',
+    'Alkalinity_mean': 'alkalinity',
 }
 
 LAG_STEPS = (1, 2, 3)
@@ -37,18 +39,22 @@ TARGET_COL = 'WQI_target'
 MIN_TRAIN_ROWS = 250
 MIN_TEST_ROWS = 5
 MAX_BACKTEST_PERIODS = 10
+# 2025 onward is the untouched holdout; never used for training, tuning or selection.
 HOLDOUT_START = pd.Timestamp('2025-01-01')
 
 
+# Path of the observed monthly panel used by the direct model.
 def monthly_data_candidates() -> list[Path]:
     # Same observed panel as the parameter-first model (written by monthly.py).
     return [ROOT / 'src' / 'data' / 'monthly_wqi_parameter_dataset.csv']
 
 
+# Root mean squared error.
 def rmse(y_true: pd.Series | np.ndarray, y_pred: pd.Series | np.ndarray) -> float:
     return float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
 
+# Return the first candidate path that exists (a folder means monthly_wqi_dataset.csv inside it).
 def resolve_existing_path(candidates: list[Path]) -> Path:
     checked: list[str] = []
     for candidate in candidates:
@@ -63,22 +69,22 @@ def resolve_existing_path(candidates: list[Path]) -> Path:
     )
 
 
+# Whole calendar months from earlier to later.
 def month_diff(later: pd.Timestamp, earlier: pd.Timestamp) -> int:
     return (later.year - earlier.year) * 12 + (later.month - earlier.month)
 
 
+# Category label for a WQI value (used only in printed deployment forecasts, not in the paper).
 def classify_wqi(value: float) -> str:
-    if value <= 25:
-        return 'Excellent'
-    if value <= 50:
+    # Same classes as the paper: Good < 100, Poor 100-200, Very Poor >= 200.
+    if value < 100:
         return 'Good'
-    if value <= 75:
+    if value < 200:
         return 'Poor'
-    if value <= 100:
-        return 'Very Poor'
-    return 'Unsuitable'
+    return 'Very Poor'
 
 
+# Load and validate the observed monthly panel, sorted by Block, Location and Date.
 def load_monthly_data() -> pd.DataFrame:
     monthly_path = resolve_existing_path(monthly_data_candidates())
     df = pd.read_csv(monthly_path, parse_dates=['Date'])
@@ -101,6 +107,7 @@ def load_monthly_data() -> pd.DataFrame:
     return df
 
 
+# Direct-model features for one target month from the location's earlier OBSERVED visits (no Kalman fill).
 def build_feature_row(
     history: pd.DataFrame,
     target_date: pd.Timestamp,
@@ -153,6 +160,7 @@ def build_feature_row(
             for alias in PARAMETER_ALIASES.values():
                 row[f'{alias}_lag_{lag}'] = np.nan
 
+    # History summaries (mean and spread of past WQI, gap lengths) used by the direct design.
     row['Lag_WQI_mean'] = float(np.mean(lag_values)) if lag_values else np.nan
     row['Lag_WQI_std'] = float(np.std(lag_values)) if len(lag_values) >= 2 else np.nan
     row['Lag_gap_mean_months'] = float(np.mean(lag_gaps)) if lag_gaps else np.nan
@@ -171,6 +179,7 @@ def build_feature_row(
     return row
 
 
+# One supervised row per observed month that has at least one earlier observation at its location.
 def build_training_dataset(monthly_df: pd.DataFrame) -> pd.DataFrame:
     min_year = int(monthly_df['Date'].dt.year.min())
     rows: list[dict[str, float | str | pd.Timestamp]] = []
@@ -182,6 +191,7 @@ def build_training_dataset(monthly_df: pd.DataFrame) -> pd.DataFrame:
 
         for idx in range(1, len(group)):
             target_row = group.iloc[idx]
+            # Only strictly earlier visits are used, so features never include the target.
             history = group.iloc[:idx].copy()
             feature_row = build_feature_row(
                 history=history,
@@ -197,6 +207,7 @@ def build_training_dataset(monthly_df: pd.DataFrame) -> pd.DataFrame:
     return dataset
 
 
+# Feature list for the direct CatBoost model.
 def get_feature_columns() -> list[str]:
     feature_cols = [
         'Block',
@@ -230,6 +241,7 @@ def get_feature_columns() -> list[str]:
     return feature_cols
 
 
+# Random forest pipeline (one-hot location/block, median imputation); not used in the paper.
 def build_random_forest(feature_cols: list[str]) -> Pipeline:
     numeric_cols = [col for col in feature_cols if col not in CATEGORICAL_COLS]
     return Pipeline(
@@ -256,6 +268,7 @@ def build_random_forest(feature_cols: list[str]) -> Pipeline:
     )
 
 
+# Direct CatBoost regressor with fixed settings (seed 42).
 def build_catboost() -> CatBoostRegressor:
     return CatBoostRegressor(
         loss_function='RMSE',
@@ -270,6 +283,7 @@ def build_catboost() -> CatBoostRegressor:
     )
 
 
+# XGBoost pipeline; not used in the paper.
 def build_xgboost(feature_cols: list[str]) -> Pipeline:
     numeric_cols = [col for col in feature_cols if col not in CATEGORICAL_COLS]
     return Pipeline(
@@ -305,12 +319,14 @@ def build_xgboost(feature_cols: list[str]) -> Pipeline:
     )
 
 
+# Fit the named model on train_df and predict test_df.
 def fit_and_predict(
     model_name: str,
     feature_cols: list[str],
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
 ) -> np.ndarray:
+    # Naive baseline: the last observed WQI.
     if model_name == 'NaiveLastValue':
         return test_df['WQI_lag_1'].to_numpy(dtype=float)
 
@@ -337,6 +353,7 @@ def fit_and_predict(
     raise ValueError(f'Unsupported model: {model_name}')
 
 
+# Rolling-origin cutoffs: months with >= 5 test rows and >= 250 earlier rows; keep the last 10.
 def select_backtest_dates(dataset: pd.DataFrame) -> list[pd.Timestamp]:
     counts = dataset.groupby('Date').size().sort_index()
     eligible_dates: list[pd.Timestamp] = []
@@ -352,6 +369,7 @@ def select_backtest_dates(dataset: pd.DataFrame) -> list[pd.Timestamp]:
     return eligible_dates[-MAX_BACKTEST_PERIODS:]
 
 
+# Train on rows before each cutoff month, test on that month; collect metrics and predictions.
 def rolling_origin_backtest(
     dataset: pd.DataFrame,
     feature_cols: list[str],
@@ -406,6 +424,7 @@ def rolling_origin_backtest(
     return predictions_df, metrics_df, backtest_dates
 
 
+# Average per-fold metrics for each model.
 def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     summary_rows: list[dict[str, object]] = []
     for model_name, group in metrics_df.groupby('model'):
@@ -422,6 +441,7 @@ def summarize_metrics(metrics_df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(summary_rows).sort_values(['mean_rmse', 'mean_mae']).reset_index(drop=True)
 
 
+# Train on pre-2025 rows and score the 2025 holdout.
 def evaluate_final_holdout(
     dataset: pd.DataFrame,
     feature_cols: list[str],
@@ -446,6 +466,7 @@ def evaluate_final_holdout(
     return result_df, metrics
 
 
+# Fit the named model on all rows (deployment artifact only).
 def fit_final_model(
     dataset: pd.DataFrame,
     feature_cols: list[str],
@@ -472,6 +493,7 @@ def fit_final_model(
     raise ValueError(f'Unsupported final model: {model_name}')
 
 
+# Forecast one location's WQI for a target month from its history (deployment helper).
 def predict_from_history(
     model: object,
     monthly_df: pd.DataFrame,
@@ -524,6 +546,7 @@ def predict_from_history(
     }
 
 
+# Save CatBoost feature importances as CSV and a bar chart.
 def save_feature_importance(model: object, feature_cols: list[str]) -> None:
     if not isinstance(model, CatBoostRegressor):
         return
@@ -546,6 +569,7 @@ def save_feature_importance(model: object, feature_cols: list[str]) -> None:
     plt.close()
 
 
+# Save a predicted-vs-actual and monthly-mean plot for the best backtest model.
 def save_backtest_plot(predictions_df: pd.DataFrame, best_model_name: str) -> None:
     best_predictions = predictions_df[predictions_df['model'] == best_model_name].copy()
     if best_predictions.empty:
@@ -587,6 +611,7 @@ def save_backtest_plot(predictions_df: pd.DataFrame, best_model_name: str) -> No
     plt.close()
 
 
+# Stand-alone direct-model run (outputs in src/data/forecasting_v2; the paper uses it via parameter_forecaster.py).
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print('=' * 72)

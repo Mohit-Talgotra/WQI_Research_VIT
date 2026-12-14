@@ -14,6 +14,7 @@ COMBINED_PATH = ROOT / "src" / "data" / "combined_water_quality_data.csv"
 QC_DIR = ROOT / "src" / "data" / "qc"
 
 # Physical plausibility limits; values outside are almost certainly entry errors.
+# Physical plausibility ranges (paper Table 3); values outside are flagged, not removed.
 PARAM_LIMITS = {
     "pH (NA)": (0, 14),
     "TDS (mg/l)": (0, 5000),
@@ -26,6 +27,7 @@ PARAM_LIMITS = {
 }
 
 
+# Write every out-of-range or non-numeric parameter value to qc/out_of_range_values.csv.
 def main() -> None:
     QC_DIR.mkdir(parents=True, exist_ok=True)
     df = pd.read_csv(COMBINED_PATH, low_memory=False)
