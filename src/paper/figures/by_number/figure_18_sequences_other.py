@@ -18,7 +18,7 @@ import matplotlib.ticker
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "figures" / "paper_numbered"
-DOUBLE = 7.16  # IEEE double column (in)
+DOUBLE = 180 / 25.4  # 180 mm manuscript width (in)
 
 plt.rcParams.update({
     "font.family": "serif",
@@ -43,7 +43,7 @@ plt.rcParams.update({
     "axes.axisbelow": True,
     "legend.frameon": False,
     "savefig.dpi": 300,
-    "savefig.bbox": "tight",
+    "savefig.bbox": None,
     "savefig.pad_inches": 0.02,
 })
 

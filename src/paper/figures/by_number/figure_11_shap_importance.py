@@ -16,8 +16,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "figures" / "paper_numbered"
-DOUBLE = 7.16  # IEEE double column (in)
-SINGLE = 3.5  # IEEE single column (in)
+DOUBLE = 180 / 25.4  # 180 mm manuscript width (in)
 
 plt.rcParams.update({
     "font.family": "serif",
@@ -42,7 +41,7 @@ plt.rcParams.update({
     "axes.axisbelow": True,
     "legend.frameon": False,
     "savefig.dpi": 300,
-    "savefig.bbox": "tight",
+    "savefig.bbox": None,
     "savefig.pad_inches": 0.02,
 })
 
@@ -79,7 +78,7 @@ NAMES = {"F": "Fluoride", "Year": "Year", "pH": "pH", "TDS": "Total Dissolved So
          "Cl": "Chloride"}
 s = pd.read_csv(need(ROOT / "reproducibility_results" / "shap_bootstrap_ci.csv",
                      "src/paper/analysis/annual/shap_attribution.py")).sort_values("mean_abs_shap")
-fig, ax = plt.subplots(figsize=(4.5, 3.9))
+fig, ax = plt.subplots(figsize=(DOUBLE, 3.9))
 y = np.arange(len(s))
 # Bars are the mean |SHAP|; whiskers the 2.5th and 97.5th bootstrap percentiles.
 # Use a distinct colour for each feature

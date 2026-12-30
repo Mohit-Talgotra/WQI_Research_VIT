@@ -18,8 +18,8 @@ plt.rcParams.update({
 })
 
 W, H = 940, 357          # drawing coordinates, origin at top left
-WIDTH_IN = 6.2           # width of the figure in the manuscript
-fig = plt.figure(figsize=(WIDTH_IN, WIDTH_IN * H / W))
+DOUBLE = 180 / 25.4      # 180 mm manuscript width (in)
+fig = plt.figure(figsize=(DOUBLE, DOUBLE * H / W))
 ax = fig.add_axes([0, 0, 1, 1])
 ax.set_xlim(0, W)
 ax.set_ylim(H, 0)
@@ -97,7 +97,7 @@ for x, label in [(154, "Random Forest\n(A)"), (466, "Gradient Boosting\n(B)"),
                  (779, "K-Nearest Neighbours, k = 3,\nweights proportional to inverse distance\n(C)")]:
     ax.text(x, 302, label, ha="center", va="top", fontsize=7.5, linespacing=1.1)
 
-# No bbox="tight": the saved width stays exactly WIDTH_IN
+# No bbox="tight": the saved width stays exactly DOUBLE
 OUT.mkdir(parents=True, exist_ok=True)
 fig.savefig(OUT / f"{name}.png", dpi=300)
 fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})

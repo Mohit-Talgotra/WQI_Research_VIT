@@ -16,8 +16,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "figures" / "paper_numbered"
-DOUBLE = 7.16  # IEEE double column (in)
-SINGLE = 3.5  # IEEE single column (in)
+DOUBLE = 180 / 25.4  # 180 mm manuscript width (in)
 
 plt.rcParams.update({
     "font.family": "serif",
@@ -42,7 +41,7 @@ plt.rcParams.update({
     "axes.axisbelow": True,
     "legend.frameon": False,
     "savefig.dpi": 300,
-    "savefig.bbox": "tight",
+    "savefig.bbox": None,
     "savefig.pad_inches": 0.02,
 })
 
@@ -98,7 +97,7 @@ def need(path: Path, made_by: str) -> Path:
 PLOT = ["KNN", "GradientBoosting", "RandomForest", "MeanBaseline"]
 fold = {m: pd.read_csv(need(ROOT / "reproducibility_results" / "table_06_logo_cv" / f"fold_details_{m}.csv",
                             "src/paper/analysis/annual/logo_knn_gb.py")) for m in PLOT}
-fig, ax = plt.subplots(figsize=(4.5, 3.9))
+fig, ax = plt.subplots(figsize=(DOUBLE, 3.9))
 data = [fold[m].rmse.values for m in PLOT]
 bp = ax.boxplot(data, widths=0.5, patch_artist=True,
                 medianprops=dict(color="black", lw=1.0), whiskerprops=dict(lw=0.6), capprops=dict(lw=0.6),

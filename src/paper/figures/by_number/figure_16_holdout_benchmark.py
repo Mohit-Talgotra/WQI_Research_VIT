@@ -21,6 +21,7 @@ from matplotlib.patches import Patch
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "figures" / "paper_numbered"
 NAME = "Figure_16_holdout_benchmark"
+DOUBLE = 180 / 25.4  # 180 mm manuscript width (in)
 
 TEMPORAL_ORDER = ["Persistence", "KalmanPersistence", "ParameterCatBoostDefault", "ParameterCatBoostTuned",
                   "DirectCatBoost", "GAM", "Hierarchical", "SeasonalMean", "LocationMean"]
@@ -95,7 +96,7 @@ plt.rcParams.update({
 })
 
 # Created at the size it is placed in the manuscript, so fonts are not rescaled.
-fig, ax = plt.subplots(figsize=(6.3, 4.2), layout="constrained")
+fig, ax = plt.subplots(figsize=(DOUBLE, 4.2), layout="constrained")
 
 for i, r in d.iterrows():
     ax.barh(i, r.rmse, color=MODEL_COLORS[r.model], edgecolor="black",
@@ -122,7 +123,7 @@ legend_elements = [
 ]
 fig.legend(handles=legend_elements, loc="outside lower center", ncol=4, fontsize=7, frameon=False)
 
-# No bbox_inches="tight": the saved width stays exactly 6.3 in (1,890 px at 300 DPI).
+# No bbox_inches="tight": the saved width stays exactly 180 mm (2,126 px at 300 DPI).
 fig.savefig(OUT / f"{NAME}.png", dpi=300)
 fig.savefig(OUT / f"{NAME}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
 fig.savefig(OUT / f"{NAME}.pdf")
