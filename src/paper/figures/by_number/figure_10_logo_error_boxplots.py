@@ -70,7 +70,7 @@ TWO_TONE = ("#4d4d4d", "#bdbdbd")  # Han-style plain bars
 
 # Panel letter "(a)", "(b)", ... for panel index i.
 def letter(i: int) -> str:
-    return f"({'abcdefghijklmnop'[i]})"
+    return f"({'ABCDEFGHIJKLMNOP'[i]})"
 
 
 # Set the x label with the panel letter underneath.
@@ -83,6 +83,7 @@ def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.png")
     fig.savefig(OUT / f"{name}.pdf")
+    fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
     plt.close(fig)
     print("saved", (OUT / name).relative_to(ROOT))
 
@@ -97,7 +98,7 @@ def need(path: Path, made_by: str) -> Path:
 PLOT = ["KNN", "GradientBoosting", "RandomForest", "MeanBaseline"]
 fold = {m: pd.read_csv(need(ROOT / "reproducibility_results" / "table_06_logo_cv" / f"fold_details_{m}.csv",
                             "src/paper/analysis/annual/logo_knn_gb.py")) for m in PLOT}
-fig, ax = plt.subplots(figsize=(SINGLE, 2.9))
+fig, ax = plt.subplots(figsize=(4.5, 3.9))
 data = [fold[m].rmse.values for m in PLOT]
 bp = ax.boxplot(data, widths=0.5, patch_artist=True,
                 medianprops=dict(color="black", lw=1.0), whiskerprops=dict(lw=0.6), capprops=dict(lw=0.6),

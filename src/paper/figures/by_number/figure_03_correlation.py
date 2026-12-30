@@ -67,6 +67,7 @@ def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.png")
     fig.savefig(OUT / f"{name}.pdf")
+    fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
     plt.close(fig)
     print("saved", (OUT / name).relative_to(ROOT))
 

@@ -83,7 +83,7 @@ TWO_TONE = ("#4d4d4d", "#bdbdbd")  # Han-style plain bars
 
 # Panel letter "(a)", "(b)", ... for panel index i.
 def letter(i: int) -> str:
-    return f"({'abcdefghijklmnop'[i]})"
+    return f"({'ABCDEFGHIJKLMNOP'[i]})"
 
 
 # Set the x label with the panel letter underneath.
@@ -97,6 +97,7 @@ def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.png")
     fig.savefig(OUT / f"{name}.pdf")
+    fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
     plt.close(fig)
     print("saved", (OUT / name).relative_to(ROOT))
 

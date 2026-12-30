@@ -62,6 +62,7 @@ def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.png")
     fig.savefig(OUT / f"{name}.pdf")
+    fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
     plt.close(fig)
     print("saved", (OUT / name).relative_to(ROOT))
 
@@ -78,7 +79,7 @@ NAMES = {"F": "Fluoride", "Year": "Year", "pH": "pH", "TDS": "Total Dissolved So
          "Cl": "Chloride"}
 s = pd.read_csv(need(ROOT / "reproducibility_results" / "shap_bootstrap_ci.csv",
                      "src/paper/analysis/annual/shap_attribution.py")).sort_values("mean_abs_shap")
-fig, ax = plt.subplots(figsize=(SINGLE, 2.6))
+fig, ax = plt.subplots(figsize=(4.5, 3.9))
 y = np.arange(len(s))
 # Bars are the mean |SHAP|; whiskers the 2.5th and 97.5th bootstrap percentiles.
 # Use a distinct colour for each feature

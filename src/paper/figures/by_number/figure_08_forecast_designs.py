@@ -1,6 +1,6 @@
-"""Figure 7: parameter-first and direct forecasting designs (a diagram; reads no data).
+"""Figure 8: parameter-first and direct forecasting designs (a diagram; reads no data).
 
-Saves figures/paper_numbered/Figure_07_forecast_designs.png and .pdf.
+Saves figures/paper_numbered/Figure_08_forecast_designs.png and .pdf.
 """
 
 from pathlib import Path
@@ -48,6 +48,7 @@ def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.png")
     fig.savefig(OUT / f"{name}.pdf")
+    fig.savefig(OUT / f"{name}.tiff", dpi=300, pil_kwargs={"compression": "tiff_lzw"})
     plt.close(fig)
     print("saved", (OUT / name).relative_to(ROOT))
 
@@ -75,7 +76,7 @@ def blank_axes(fig_w, fig_h):
     return fig, ax
 
 
-# Figure 7: parameter-first vs direct design diagram.
+# Figure 8: parameter-first vs direct design diagram.
 def fig_forecast_design():
     fig, ax = blank_axes(DOUBLE, 3.0)
     grey = "#efefef"
@@ -95,7 +96,7 @@ def fig_forecast_design():
     arrow(ax, xl, 0.285, xl, 0.205)
     box(ax, 0.5, 0.15, 0.7, 0.1, "Forecast Water Quality Index, compared with persistence, seasonal mean,\n"
         "location mean, Generalised Additive Model and hierarchical state-space model", grey)
-    save(fig, "Figure_07_forecast_designs")
+    save(fig, "Figure_08_forecast_designs")
 
 
 fig_forecast_design()
